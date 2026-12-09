@@ -32,7 +32,9 @@ export interface LiveSource {
   /** Makes sure go2rtc has the stream and returns its go2rtc name. */
   stream(camera: CameraState, quality: StreamQuality): Promise<string>
   answer(stream: string, offer: string): Promise<string>
-  pipeMp4(stream: string, req: IncomingMessage, res: ServerResponse): void
+  pipeMp4(stream: string, res: ServerResponse): void
+  /** Logs on the server what went wrong; the page gets a fixed message. */
+  error(text: string): void
 }
 
 function quality(value: unknown): StreamQuality {
@@ -64,6 +66,7 @@ function readOffer(req: LiveRequest): Promise<string> {
 }
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+const NOT_AVAILABLE = 'Live video is not available for this camera'
 
 export function registerLiveRoutes(router: Registrar, source: LiveSource): void {
   router.get('/cameras', (_req, res) => {
@@ -99,8 +102,9 @@ export function registerLiveRoutes(router: Registrar, source: LiveSource): void 
         res.type('application/sdp').send(await source.answer(stream, offer))
       })
       .catch((err: unknown) => {
+        source.error(`Live video of ${found.name}: ${message(err)}`)
         if (!res.headersSent) {
-          res.status(502).json({ error: message(err) })
+          res.status(502).json({ error: NOT_AVAILABLE })
         }
       })
   })
@@ -113,11 +117,12 @@ export function registerLiveRoutes(router: Registrar, source: LiveSource): void 
     source
       .stream(found, quality(req.query.quality))
       .then((stream) => {
-        source.pipeMp4(stream, req, res)
+        source.pipeMp4(stream, res)
       })
       .catch((err: unknown) => {
+        source.error(`Live video of ${found.name}: ${message(err)}`)
         if (!res.headersSent) {
-          res.status(502).json({ error: message(err) })
+          res.status(502).json({ error: NOT_AVAILABLE })
         }
       })
   })

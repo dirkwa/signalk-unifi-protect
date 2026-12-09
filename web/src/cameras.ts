@@ -142,14 +142,17 @@ function show(key: string | undefined): void {
     return
   }
   stopVideo()
-  playing = { key, quality }
+  const attempt = { key, quality }
+  playing = attempt
   say('Connecting…')
   fallbackTimer = setTimeout(() => {
-    playMp4(key, quality)
+    if (playing === attempt) {
+      playMp4(key, quality)
+    }
   }, WEBRTC_WAIT_MS)
   playWebrtc(key, quality).catch((err: unknown) => {
-    clearTimeout(fallbackTimer)
-    if (playing?.key === key && playing.quality === quality) {
+    if (playing === attempt) {
+      clearTimeout(fallbackTimer)
       console.warn(
         `WebRTC failed, playing MP4: ${err instanceof Error ? err.message : String(err)}`
       )

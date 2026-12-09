@@ -193,8 +193,10 @@ export default function (app: App): Plugin {
       })
       .catch((err: unknown) => {
         if (run === generation) {
-          liveReason = `Live video could not start: ${err instanceof Error ? err.message : String(err)}`
-          app.error(liveReason)
+          liveReason = 'Live video could not start, see the server log'
+          app.error(
+            `Live video could not start: ${err instanceof Error ? err.message : String(err)}`
+          )
         }
       })
   }
@@ -386,11 +388,18 @@ export default function (app: App): Plugin {
         }),
         stream: async (camera, quality: StreamQuality) => {
           const live = go2rtc
-          if (live === undefined || client === undefined) {
+          const protect = client
+          if (live === undefined || protect === undefined) {
             throw new Error('Live video is not running')
           }
           const name = `${camera.key}-${quality}`
-          await live.ensureStream(name, await client.rtspsStream(camera.id, quality))
+          const url = await protect.rtspsStream(camera.id, quality)
+          // A restart meanwhile may have a new go2rtc on the same port, or
+          // another console: this lookup must not register its stream there.
+          if (go2rtc !== live || client !== protect) {
+            throw new Error('Live video restarted')
+          }
+          await live.ensureStream(name, url)
           return name
         },
         answer: (stream, offer) => {
@@ -399,13 +408,16 @@ export default function (app: App): Plugin {
           }
           return go2rtc.answer(stream, offer)
         },
-        pipeMp4: (stream, req, res) => {
+        pipeMp4: (stream, res) => {
           if (go2rtc === undefined) {
             res.statusCode = 503
             res.end()
             return
           }
-          go2rtc.pipeMp4(stream, req, res)
+          go2rtc.pipeMp4(stream, res)
+        },
+        error: (text) => {
+          app.error(text)
         }
       })
     }

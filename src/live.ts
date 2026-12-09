@@ -1,4 +1,4 @@
-import { request, type IncomingMessage, type ServerResponse } from 'node:http'
+import { request, type ServerResponse } from 'node:http'
 import { ManagedContainer, type AppLike, type StopOptions } from 'signalk-container-helper'
 
 export const GO2RTC_IMAGE = 'docker.io/alexxit/go2rtc'
@@ -87,7 +87,9 @@ export class Go2rtc {
   /** Registers the stream with go2rtc, which connects to the camera only while someone watches. */
   async ensureStream(name: string, rtspsUrl: string): Promise<void> {
     const source = go2rtcSource(rtspsUrl)
-    if (this.sources.get(name) === source) {
+    // go2rtc keeps streams in memory only, so a restarted container has
+    // forgotten the ones registered before.
+    if (this.sources.get(name) === source && (await this.knows(name))) {
       return
     }
     const query = new URLSearchParams({ name, src: source })
@@ -101,6 +103,14 @@ export class Go2rtc {
       throw new Error(`go2rtc refused the stream ${name} (${String(res.status)})`)
     }
     this.sources.set(name, source)
+  }
+
+  private async knows(name: string): Promise<boolean> {
+    const res = await fetch(`${this.base}/api/streams?src=${encodeURIComponent(name)}`, {
+      signal: AbortSignal.timeout(API_TIMEOUT_MS)
+    })
+    await res.body?.cancel()
+    return res.ok
   }
 
   /** The WebRTC answer to a browser's offer (WHEP, SDP in and out). */
@@ -118,12 +128,22 @@ export class Go2rtc {
   }
 
   /** Streams go2rtc's fragmented MP4 of the camera until the browser leaves. */
-  pipeMp4(name: string, req: IncomingMessage, res: ServerResponse): void {
+  pipeMp4(name: string, res: ServerResponse): void {
+    if (res.destroyed || res.writableEnded) {
+      return
+    }
     const upstream = request(`${this.base}/api/stream.mp4?src=${encodeURIComponent(name)}`)
     upstream.on('response', (stream) => {
       res.writeHead(stream.statusCode ?? 502, {
         'Content-Type': stream.headers['content-type'] ?? 'video/mp4',
         'Cache-Control': 'no-store'
+      })
+      // A stream go2rtc cuts off is not ended for pipe(), so the browser's
+      // response is closed here.
+      stream.on('close', () => {
+        if (!stream.complete) {
+          res.destroy()
+        }
       })
       stream.pipe(res)
     })
@@ -133,7 +153,7 @@ export class Go2rtc {
       }
       res.end()
     })
-    req.on('close', () => upstream.destroy())
+    res.on('close', () => upstream.destroy())
     upstream.end()
   }
 }

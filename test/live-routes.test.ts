@@ -26,6 +26,7 @@ function routes(source: Partial<LiveSource>) {
       stream: (camera, quality) => Promise.resolve(`${camera.key}-${quality}`),
       answer: () => Promise.resolve('answer-sdp'),
       pipeMp4: vi.fn(),
+      error: vi.fn(),
       ...source
     }
   )
@@ -124,9 +125,10 @@ describe('live routes', () => {
     expect(unknown.sent.status).toBe(404)
   })
 
-  it('reports a stream go2rtc cannot give', async () => {
+  it('logs why a stream failed and gives the page a fixed message', async () => {
+    const error = vi.fn()
     const { sent, finished } = call(
-      routes({ stream: () => Promise.reject(new Error('Protect gave no stream')) }).get(
+      routes({ stream: () => Promise.reject(new Error('Protect gave no stream')), error }).get(
         'POST /live/:camera/webrtc'
       ),
       { camera: 'cockpit' },
@@ -134,7 +136,11 @@ describe('live routes', () => {
       'offer'
     )
     await finished
-    expect(sent).toMatchObject({ status: 502, json: { error: 'Protect gave no stream' } })
+    expect(sent).toMatchObject({
+      status: 502,
+      json: { error: 'Live video is not available for this camera' }
+    })
+    expect(error).toHaveBeenCalledWith('Live video of Cockpit: Protect gave no stream')
   })
 })
 

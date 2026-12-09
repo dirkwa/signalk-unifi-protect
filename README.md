@@ -8,7 +8,9 @@ through the cockpit at night, raise an alarm when the mast camera sees a
 person at anchor.
 
 It uses Protect's official Integration API with an API key. No UniFi
-account password is needed and nothing on the console is changed.
+account password is needed. Motion detection changes nothing on the
+console; with live video on, watching a camera turns on the RTSPS stream
+of the chosen quality in Protect if it is off (see below).
 
 ## Paths
 
