@@ -126,3 +126,27 @@ export class ProtectClient {
     })
   }
 }
+
+/**
+ * Pings the socket every `everyMs`; one that has not answered the previous
+ * ping by then is ended, so a link that died without a close (console
+ * rebooted, Wi-Fi gone) does not look open forever. Clear the returned
+ * timer when the socket closes.
+ */
+export function keepAlive(ws: WebSocket, everyMs: number): ReturnType<typeof setInterval> {
+  let answered = true
+  ws.on('pong', () => {
+    answered = true
+  })
+  return setInterval(() => {
+    if (ws.readyState !== WebSocket.OPEN) {
+      return
+    }
+    if (!answered) {
+      ws.terminate()
+      return
+    }
+    answered = false
+    ws.ping()
+  }, everyMs)
+}

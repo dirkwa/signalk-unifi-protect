@@ -5,13 +5,14 @@ import type WebSocket from 'ws'
 import { ConfigSchema, DEFAULTS, type Config } from './config.js'
 import { findProtectConsoles } from './discovery.js'
 import { Detections, type PathMeta, type PathUpdate } from './detections.js'
-import { CertificateChanged, ProtectClient, type Pin } from './protect-client.js'
+import { CertificateChanged, ProtectClient, keepAlive, type Pin } from './protect-client.js'
 
 const PLUGIN_ID = 'signalk-unifi-protect'
 const RETRY_MIN_MS = 5_000
 const RETRY_MAX_MS = 60_000
 /** Resends every value, and drops a motion event whose end Protect never sent. */
 const REFRESH_MS = 60_000
+const KEEPALIVE_MS = 30_000
 
 /** A failure retrying cannot mend: the user has to choose. */
 class HostNeeded extends Error {}
@@ -119,11 +120,16 @@ export default function (app: ServerAPI): Plugin {
   async function connect(target: Target, retryMs: number): Promise<void> {
     const run = generation
     const current = (): boolean => run === generation
-    const retry = (why: string): void => {
+    const retry = (why: string, quietly = false): void => {
       if (!current()) {
         return
       }
-      app.setPluginError(`${why}; retrying in ${Math.round(retryMs / 1000)} s`)
+      const text = `${why}; retrying in ${Math.round(retryMs / 1000)} s`
+      if (quietly) {
+        app.setPluginStatus(text)
+      } else {
+        app.setPluginError(text)
+      }
       retryTimer = setTimeout(() => {
         void connect(target, Math.min(retryMs * 2, RETRY_MAX_MS))
       }, retryMs)
@@ -157,7 +163,10 @@ export default function (app: ServerAPI): Plugin {
         return
       }
       socket = ws
+      let opened = false
+      const keepalive = keepAlive(ws, KEEPALIVE_MS)
       ws.on('open', () => {
+        opened = true
         retryMs = RETRY_MIN_MS
         app.setPluginStatus(`Watching ${cameras.length} cameras`)
       })
@@ -175,10 +184,13 @@ export default function (app: ServerAPI): Plugin {
         lastError = err.message
       })
       ws.on('close', (code) => {
+        clearInterval(keepalive)
         if (socket === ws) {
           socket = undefined
           publish(detections.clear(Date.now()))
-          retry(`Event stream closed (${lastError === '' ? String(code) : lastError})`)
+          // A stream that was up and drops is reconnected at once; only a
+          // reconnect that fails is an error.
+          retry(`Event stream closed (${lastError === '' ? String(code) : lastError})`, opened)
         }
       })
     } catch (err) {
