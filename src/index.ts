@@ -1,14 +1,26 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Path, Plugin, ServerAPI } from '@signalk/server-api'
+import { loadAssets, type Asset } from './assets.js'
 import type WebSocket from 'ws'
 import { ConfigSchema, DEFAULTS, type Config } from './config.js'
 import { findProtectConsoles } from './discovery.js'
 import { eventPathDeclarer } from './event-paths.js'
 import { Detections, type PathMeta, type PathUpdate } from './detections.js'
-import { CertificateChanged, ProtectClient, keepAlive, type Pin } from './protect-client.js'
+import { Go2rtc } from './live.js'
+import { ASSET_BASE, PLUGIN_ID, buildManifest } from './manifest.js'
+import { registerLiveRoutes, type Registrar } from './live-routes.js'
+import {
+  CertificateChanged,
+  ProtectClient,
+  keepAlive,
+  type Pin,
+  type StreamQuality
+} from './protect-client.js'
 
-const PLUGIN_ID = 'signalk-unifi-protect'
+const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url))
+const PACKAGE_JSON = fileURLToPath(new URL('../package.json', import.meta.url))
 const RETRY_MIN_MS = 5_000
 const RETRY_MAX_MS = 60_000
 /** Resends every value, and drops a motion event whose end Protect never sent. */
@@ -18,6 +30,29 @@ const KEEPALIVE_MS = 30_000
 /** A failure retrying cannot mend: the user has to choose. */
 class HostNeeded extends Error {}
 
+/** The express app the server hands plugins; ServerAPI leaves `use` out. */
+type App = ServerAPI & {
+  use?: (
+    path: string,
+    handler: (
+      req: { path: string; method: string },
+      res: { type(type: string): { send(body: Buffer): unknown } },
+      next: () => void
+    ) => void
+  ) => void
+}
+
+function packageVersion(): string {
+  const pkg: unknown = JSON.parse(readFileSync(PACKAGE_JSON, 'utf8'))
+  const version = (pkg as { version?: unknown }).version
+  return typeof version === 'string' ? version : '0.0.0'
+}
+
+/** The plugin router; `access` opens a route to read-only users on servers that have it. */
+interface PluginRouter extends Registrar {
+  access?: (level: 'readonly' | 'readwrite') => Registrar
+}
+
 interface Target {
   /** Empty to find the console on the network. */
   host: string
@@ -26,14 +61,14 @@ interface Target {
 }
 
 function withDefaults(saved: object): Required<Config> {
-  const config = { ...DEFAULTS }
-  for (const key of Object.keys(DEFAULTS) as (keyof Config)[]) {
+  const config: Record<string, unknown> = { ...DEFAULTS }
+  for (const [key, fallback] of Object.entries(DEFAULTS)) {
     const value = (saved as Record<string, unknown>)[key]
-    if (typeof value === 'string') {
+    if (typeof value === typeof fallback) {
       config[key] = value
     }
   }
-  return config
+  return config as Required<Config>
 }
 
 function filePin(file: string, configured: string, onTrust: (fp: string) => void): Pin {
@@ -56,13 +91,58 @@ function filePin(file: string, configured: string, onTrust: (fp: string) => void
   }
 }
 
-export default function (app: ServerAPI): Plugin {
+export default function (app: App): Plugin {
   // Bumped on every start and stop, so work begun by an earlier start ends.
   let generation = 0
   let socket: WebSocket | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let sweepTimer: ReturnType<typeof setInterval> | undefined
   let detections = new Detections()
+  /** The client of the last successful connection, for the camera streams. */
+  let client: ProtectClient | undefined
+  let go2rtc: Go2rtc | undefined
+  let liveReason = 'Live video is off in the plugin settings'
+  let running = false
+  let assets = new Map<string, Asset>()
+  let mounted = false
+  let registered = false
+  const manifest = buildManifest(packageVersion())
+
+  function mountPage(): void {
+    if (mounted || !app.use) {
+      return
+    }
+    mounted = true
+    // express cannot unmount a route, so a stopped plugin answers 404.
+    app.use(ASSET_BASE, (req, res, next) => {
+      const asset = running ? assets.get(req.path) : undefined
+      if (!asset || (req.method !== 'GET' && req.method !== 'HEAD')) {
+        next()
+        return
+      }
+      res.type(asset.type).send(asset.body)
+    })
+  }
+
+  function registerExtension(): void {
+    if (registered) {
+      return
+    }
+    registered = true
+    app.registerResourceProvider({
+      type: 'plotterExtensions',
+      methods: {
+        listResources: () =>
+          Promise.resolve(running && go2rtc !== undefined ? { [PLUGIN_ID]: manifest } : {}),
+        getResource: (id: string) =>
+          running && go2rtc !== undefined && id === PLUGIN_ID
+            ? Promise.resolve(manifest)
+            : Promise.reject(new Error(`No such plotterExtensions resource: ${id}`)),
+        setResource: () => Promise.reject(new Error(`${PLUGIN_ID} is read-only`)),
+        deleteResource: () => Promise.reject(new Error(`${PLUGIN_ID} is read-only`))
+      }
+    })
+  }
 
   function publish(updates: PathUpdate[]): void {
     if (updates.length === 0) {
@@ -97,6 +177,26 @@ export default function (app: ServerAPI): Plugin {
       return Buffer.concat(data).toString('utf8')
     }
     return Buffer.isBuffer(data) ? data.toString('utf8') : Buffer.from(data).toString('utf8')
+  }
+
+  function startLive(ports: { api: number; webrtc: number }): void {
+    const run = generation
+    const live = new Go2rtc(app, PLUGIN_ID, ports)
+    go2rtc = live
+    liveReason = 'Live video is starting'
+    live
+      .start()
+      .then(() => {
+        if (run === generation) {
+          liveReason = ''
+        }
+      })
+      .catch((err: unknown) => {
+        if (run === generation) {
+          liveReason = `Live video could not start: ${err instanceof Error ? err.message : String(err)}`
+          app.error(liveReason)
+        }
+      })
   }
 
   /** The configured host, or the one console on the network that runs Protect. */
@@ -145,8 +245,8 @@ export default function (app: ServerAPI): Plugin {
         return
       }
       app.setPluginStatus(`Connecting to ${host}`)
-      const client = new ProtectClient(host, target.apiKey, target.pin)
-      const cameras = await client.cameras()
+      const attempt = new ProtectClient(host, target.apiKey, target.pin)
+      const cameras = await attempt.cameras()
       if (!current()) {
         return
       }
@@ -161,7 +261,8 @@ export default function (app: ServerAPI): Plugin {
       )
       publish(detections.changes(Date.now()))
 
-      const ws = await client.events()
+      client = attempt
+      const ws = await attempt.events()
       if (!current()) {
         ws.terminate()
         return
@@ -237,6 +338,19 @@ export default function (app: ServerAPI): Plugin {
           app.debug(`Trusting the console's certificate ${fingerprint}`)
         }
       )
+      running = true
+      if (config.liveVideo) {
+        startLive({ api: config.go2rtcApiPort, webrtc: config.webrtcPort })
+        mountPage()
+        registerExtension()
+        loadAssets(PUBLIC_DIR)
+          .then((loaded) => {
+            assets = loaded
+          })
+          .catch((err: unknown) => {
+            app.error(`Camera page missing: ${err instanceof Error ? err.message : String(err)}`)
+          })
+      }
       sweepTimer = setInterval(() => {
         publish(detections.refresh(Date.now()))
       }, REFRESH_MS)
@@ -245,14 +359,55 @@ export default function (app: ServerAPI): Plugin {
       void connect({ host, apiKey: config.apiKey.trim(), pin }, RETRY_MIN_MS)
     },
 
-    stop() {
+    async stop(options?: { reason?: string }) {
       generation++
+      running = false
+      client = undefined
+      const live = go2rtc
+      go2rtc = undefined
+      liveReason = 'Live video is off in the plugin settings'
       clearTimeout(retryTimer)
       clearInterval(sweepTimer)
       const ws = socket
       socket = undefined
       ws?.terminate()
       publish(detections.clear(Date.now()))
+      await live?.stop(options)
+    },
+
+    registerWithRouter(router: unknown) {
+      const r = router as PluginRouter
+      registerLiveRoutes(r.access ? r.access('readonly') : r, {
+        cameras: () => detections.list(),
+        liveState: () => ({
+          ready: go2rtc !== undefined && liveReason === '' && client !== undefined,
+          reason:
+            client === undefined && liveReason === '' ? 'Not connected to Protect' : liveReason
+        }),
+        stream: async (camera, quality: StreamQuality) => {
+          const live = go2rtc
+          if (live === undefined || client === undefined) {
+            throw new Error('Live video is not running')
+          }
+          const name = `${camera.key}-${quality}`
+          await live.ensureStream(name, await client.rtspsStream(camera.id, quality))
+          return name
+        },
+        answer: (stream, offer) => {
+          if (go2rtc === undefined) {
+            return Promise.reject(new Error('Live video is not running'))
+          }
+          return go2rtc.answer(stream, offer)
+        },
+        pipeMp4: (stream, req, res) => {
+          if (go2rtc === undefined) {
+            res.statusCode = 503
+            res.end()
+            return
+          }
+          go2rtc.pipeMp4(stream, req, res)
+        }
+      })
     }
   }
 }

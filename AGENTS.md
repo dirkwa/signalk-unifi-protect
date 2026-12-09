@@ -20,6 +20,19 @@ official Integration API (API key, `X-API-KEY`) as on/off paths.
 - `event-paths.ts` — declares the published paths event driven
   (`setDefaultMetadata`, `updateContract: 'event'`), so the server's stale
   data detection never blanks them.
+- `live.ts` — go2rtc in a container (signalk-container-helper's
+  `ManagedContainer`, host network, config inline on its command line):
+  streams registered with `PATCH /api/streams`, WebRTC answers, MP4 piped.
+- `live-routes.ts` — the read-only routes the camera page uses:
+  `/cameras`, `/live/<camera>/webrtc`, `/live/<camera>/stream.mp4`.
+- `manifest.ts` — the Plotter Extensions manifest: the camera panel
+  (window and split-screen pane) and its toolbar button.
+- `assets.ts` — the built camera page, served from memory at
+  `/plotterext/signalk-unifi-protect/`.
+
+`web/` is the camera page (plain TypeScript, built by
+`vite.web.config.ts` into `public/`, its own `tsconfig.json`); its pure parts
+are in `cameras-model.ts`, tested in `web/test/`.
 
 ## Contracts
 
@@ -30,7 +43,12 @@ official Integration API (API key, `X-API-KEY`) as on/off paths.
 ## Gotchas
 
 - Schema defaults are not applied at runtime: `start()` merges `DEFAULTS`.
-- No install scripts; runtime dependencies stay pure JS (`typebox`, `ws`).
+- No install scripts; runtime dependencies stay pure JS (`typebox`, `ws`,
+  `signalk-container-helper`).
+- go2rtc's config is given inline, so `PUT /api/streams` (which also saves
+  the config) answers 400: use `PATCH`.
+- The camera page's URL is not under `/plugins/<id>` (admin only); its API
+  routes are, opened to read-only users with `router.access('readonly')`.
 - ESM: relative imports carry `.js`; the entry is
   `export default function (app)`.
 - The test certificates in `test/fixtures/` are throwaway, for the local

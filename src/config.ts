@@ -23,6 +23,32 @@ export const ConfigSchema = Type.Object({
         'Leave empty to trust the certificate seen on the first connection. Enter the fingerprint the plugin status shows after the console got a new certificate.',
       default: ''
     })
+  ),
+  liveVideo: Type.Optional(
+    Type.Boolean({
+      title: 'Live video',
+      description:
+        'Show the cameras live in Freeboard and other chartplotters. Runs go2rtc in a container through the signalk-container plugin, and turns on RTSPS streams in Protect for the cameras watched.',
+      default: false
+    })
+  ),
+  go2rtcApiPort: Type.Optional(
+    Type.Integer({
+      title: 'go2rtc API port',
+      description: 'Local port for go2rtc, reached from this computer only',
+      minimum: 1024,
+      maximum: 65535,
+      default: 1984
+    })
+  ),
+  webrtcPort: Type.Optional(
+    Type.Integer({
+      title: 'WebRTC port',
+      description: 'TCP and UDP port browsers on the boat network receive the video on',
+      minimum: 1024,
+      maximum: 65535,
+      default: 8555
+    })
   )
 })
 
@@ -33,5 +59,8 @@ export type Config = Static<typeof ConfigSchema>
 export const DEFAULTS: Required<Config> = {
   host: '',
   apiKey: '',
-  certificateFingerprint: ''
+  certificateFingerprint: '',
+  liveVideo: false,
+  go2rtcApiPort: 1984,
+  webrtcPort: 8555
 }

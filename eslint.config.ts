@@ -29,6 +29,16 @@ export default defineConfig(
     }
   },
   {
-    ignores: ['plugin/**', 'node_modules/**']
+    // The camera page is a browser bundle with its own compiler settings.
+    files: ['web/**/*.ts'],
+    languageOptions: {
+      parserOptions: {
+        project: './web/tsconfig.json',
+        tsconfigRootDir: import.meta.dirname
+      }
+    }
+  },
+  {
+    ignores: ['plugin/**', 'public/**', 'node_modules/**']
   }
 )
