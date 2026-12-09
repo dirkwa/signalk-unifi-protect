@@ -27,11 +27,15 @@
     "appIcon": "./assets/icon.svg",
     "recommends": [
       "signalk-rules"
+    ],
+    "screenshots": [
+      "./docs/screenshots/rule-cockpit-light.png"
     ]
   },
   "files": [
     "plugin/**/*",
-    "assets/icon.svg"
+    "assets/icon.svg",
+    "docs/screenshots/*.png"
   ],
   "engines": {
     "node": ">=24",
