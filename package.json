@@ -1,6 +1,6 @@
 {
   "name": "signalk-unifi-protect",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Motion and smart detections from UniFi Protect cameras as Signal K paths, for rules and dashboards",
   "author": "Dirk Wahrheit",
   "main": "plugin/index.js",
