@@ -5,7 +5,7 @@ type MetadataApp = Pick<ServerAPI, 'error'> & Partial<Pick<ServerAPI, 'setDefaul
 /**
  * Declares paths as event driven in the server's stored metadata, so its
  * stale data detection never blanks a value that only changes on an event:
- * silence means unchanged. Each path once per plugin start; servers without
+ * silence means unchanged. Each path once, again after a failure; servers without
  * `setDefaultMetadata` are left alone.
  */
 export function eventPathDeclarer(app: MetadataApp): (paths: readonly string[]) => void {
@@ -24,6 +24,7 @@ export function eventPathDeclarer(app: MetadataApp): (paths: readonly string[]) 
         try {
           await setDefaultMetadata(path, { updateContract: 'event' })
         } catch (err) {
+          declared.delete(path)
           app.error(`Could not set metadata for ${path}: ${String(err)}`)
         }
       }
