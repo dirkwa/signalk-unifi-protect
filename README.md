@@ -42,8 +42,9 @@ know the change was yours.
 
 ## Example rule
 
-In signalk-rules: _WHEN all of [Cockpit motion] [is true] and it is dark
-THEN [Deck lights] follows_, with _30 s before switching off_.
+In signalk-rules: _WHEN all of [Cockpit motion] [is true] and it is
+[night] THEN [Deck lights] follows_, with _30 s before switching off_: at
+night the lights go on with the first motion and off 30 s after the last.
 
 ## Development
 
