@@ -46,6 +46,8 @@ In signalk-rules: _WHEN all of [Cockpit motion] [is true] and it is
 [night] THEN [Deck lights] follows_, with _30 s before switching off_: at
 night the lights go on with the first motion and off 30 s after the last.
 
+![A signalk-rules rule switching the deck lights on motion seen by the cockpit camera at night](docs/screenshots/rule-cockpit-light.png)
+
 ## Development
 
 `npm run build:all` runs lint, type check, build and tests.
