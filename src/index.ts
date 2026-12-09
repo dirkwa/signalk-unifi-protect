@@ -4,6 +4,7 @@ import type { Path, Plugin, ServerAPI } from '@signalk/server-api'
 import type WebSocket from 'ws'
 import { ConfigSchema, DEFAULTS, type Config } from './config.js'
 import { findProtectConsoles } from './discovery.js'
+import { eventPathDeclarer } from './event-paths.js'
 import { Detections, type PathMeta, type PathUpdate } from './detections.js'
 import { CertificateChanged, ProtectClient, type Pin } from './protect-client.js'
 
@@ -71,10 +72,13 @@ export default function (app: ServerAPI): Plugin {
     })
   }
 
+  const declareEventPaths = eventPathDeclarer(app)
+
   function publishMeta(meta: PathMeta[]): void {
     if (meta.length === 0) {
       return
     }
+    declareEventPaths(meta.map(({ path }) => path))
     app.handleMessage(PLUGIN_ID, {
       updates: [
         {

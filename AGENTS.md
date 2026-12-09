@@ -17,6 +17,9 @@ official Integration API (API key, `X-API-KEY`) as on/off paths.
   discovery broadcast (UDP 10001), then which device answers Protect's API
   without the key.
 - `naming.ts` — the path segment per camera from its name.
+- `event-paths.ts` — declares the published paths event driven
+  (`setDefaultMetadata`, `updateContract: 'event'`), so the server's stale
+  data detection never blanks them.
 
 ## Contracts
 
