@@ -15,17 +15,17 @@ function fakeApp() {
 }
 
 describe('plugin', () => {
-  it('asks for host and key when started unconfigured', () => {
+  it('asks for an API key when started unconfigured', () => {
     const app = fakeApp()
     const plugin = createPlugin(app as unknown as ServerAPI)
     plugin.start({}, () => undefined)
-    expect(app.setPluginError).toHaveBeenCalledWith('Set the Protect host and an API key')
+    expect(app.setPluginError).toHaveBeenCalledWith('Set an API key')
     void plugin.stop()
     expect(app.handleMessage).not.toHaveBeenCalled()
   })
 
-  it('accepts settings saved without a certificate fingerprint', () => {
-    expect(Value.Check(ConfigSchema, { host: '192.0.2.1', apiKey: 'key' })).toBe(true)
+  it('accepts settings saved without host and certificate fingerprint', () => {
+    expect(Value.Check(ConfigSchema, { apiKey: 'key' })).toBe(true)
   })
 
   for (const certificateFingerprint of [undefined, null, '']) {

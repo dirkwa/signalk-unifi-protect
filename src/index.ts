@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { Path, Plugin, ServerAPI } from '@signalk/server-api'
 import type WebSocket from 'ws'
 import { ConfigSchema, DEFAULTS, type Config } from './config.js'
+import { findProtectConsoles } from './discovery.js'
 import { Detections, type PathMeta, type PathUpdate } from './detections.js'
 import { CertificateChanged, ProtectClient, type Pin } from './protect-client.js'
 
@@ -11,6 +12,16 @@ const RETRY_MIN_MS = 5_000
 const RETRY_MAX_MS = 60_000
 /** Resends every value, and drops a motion event whose end Protect never sent. */
 const REFRESH_MS = 60_000
+
+/** A failure retrying cannot mend: the user has to choose. */
+class HostNeeded extends Error {}
+
+interface Target {
+  /** Empty to find the console on the network. */
+  host: string
+  apiKey: string
+  pin: Pin
+}
 
 function withDefaults(saved: object): Required<Config> {
   const config = { ...DEFAULTS }
@@ -83,7 +94,29 @@ export default function (app: ServerAPI): Plugin {
     return Buffer.isBuffer(data) ? data.toString('utf8') : Buffer.from(data).toString('utf8')
   }
 
-  async function connect(client: ProtectClient, retryMs: number): Promise<void> {
+  /** The configured host, or the one console on the network that runs Protect. */
+  async function locate(configured: string): Promise<string> {
+    if (configured !== '') {
+      return configured
+    }
+    const consoles = await findProtectConsoles()
+    const [only] = consoles
+    if (only === undefined) {
+      throw new Error(
+        'No UniFi console running Protect answered on this network; set the Protect host'
+      )
+    }
+    if (consoles.length > 1) {
+      const list = consoles
+        .map((c) => [c.hostname, c.model, c.address].filter((part) => part !== '').join(' '))
+        .join(', ')
+      throw new HostNeeded(`Several UniFi consoles answer (${list}); set the Protect host`)
+    }
+    app.debug(`Found ${only.model} ${only.hostname} at ${only.address}`)
+    return only.address
+  }
+
+  async function connect(target: Target, retryMs: number): Promise<void> {
     const run = generation
     const current = (): boolean => run === generation
     const retry = (why: string): void => {
@@ -92,11 +125,17 @@ export default function (app: ServerAPI): Plugin {
       }
       app.setPluginError(`${why}; retrying in ${Math.round(retryMs / 1000)} s`)
       retryTimer = setTimeout(() => {
-        void connect(client, Math.min(retryMs * 2, RETRY_MAX_MS))
+        void connect(target, Math.min(retryMs * 2, RETRY_MAX_MS))
       }, retryMs)
     }
 
     try {
+      const host = await locate(target.host)
+      if (!current()) {
+        return
+      }
+      app.setPluginStatus(`Connecting to ${host}`)
+      const client = new ProtectClient(host, target.apiKey, target.pin)
       const cameras = await client.cameras()
       if (!current()) {
         return
@@ -143,6 +182,10 @@ export default function (app: ServerAPI): Plugin {
         }
       })
     } catch (err) {
+      if (err instanceof HostNeeded) {
+        app.setPluginError(err.message)
+        return
+      }
       if (err instanceof CertificateChanged) {
         app.setPluginError(
           `${err.message}. If you renewed it, enter that fingerprint in the plugin settings.`
@@ -162,8 +205,8 @@ export default function (app: ServerAPI): Plugin {
     start(partial: object) {
       // The server does not apply schema defaults at runtime.
       const config = withDefaults(partial)
-      if (config.host.trim() === '' || config.apiKey.trim() === '') {
-        app.setPluginError('Set the Protect host and an API key')
+      if (config.apiKey.trim() === '') {
+        app.setPluginError('Set an API key')
         return
       }
       generation++
@@ -178,8 +221,9 @@ export default function (app: ServerAPI): Plugin {
       sweepTimer = setInterval(() => {
         publish(detections.refresh(Date.now()))
       }, REFRESH_MS)
-      app.setPluginStatus(`Connecting to ${config.host}`)
-      void connect(new ProtectClient(config.host.trim(), config.apiKey.trim(), pin), RETRY_MIN_MS)
+      const host = config.host.trim()
+      app.setPluginStatus(host === '' ? 'Looking for the Protect console' : `Connecting to ${host}`)
+      void connect({ host, apiKey: config.apiKey.trim(), pin }, RETRY_MIN_MS)
     },
 
     stop() {
