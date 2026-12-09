@@ -12,6 +12,17 @@ const RETRY_MAX_MS = 60_000
 /** Resends every value, and drops a motion event whose end Protect never sent. */
 const REFRESH_MS = 60_000
 
+function withDefaults(saved: object): Required<Config> {
+  const config = { ...DEFAULTS }
+  for (const key of Object.keys(DEFAULTS) as (keyof Config)[]) {
+    const value = (saved as Record<string, unknown>)[key]
+    if (typeof value === 'string') {
+      config[key] = value
+    }
+  }
+  return config
+}
+
 function filePin(file: string, configured: string, onTrust: (fp: string) => void): Pin {
   return {
     expected() {
@@ -150,7 +161,7 @@ export default function (app: ServerAPI): Plugin {
 
     start(partial: object) {
       // The server does not apply schema defaults at runtime.
-      const config: Config = { ...DEFAULTS, ...(partial as Partial<Config>) }
+      const config = withDefaults(partial)
       if (config.host.trim() === '' || config.apiKey.trim() === '') {
         app.setPluginError('Set the Protect host and an API key')
         return
