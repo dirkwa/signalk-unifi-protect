@@ -32,7 +32,11 @@ Smart detections only arrive for the types switched on in Protect
 
 1. In UniFi OS (Cloud Key, UDM, NVR) open _Settings > Control Plane >
    Integrations_ and create an API key. Protect 6.1 or newer is needed.
-2. In the plugin settings enter the console's address and the key.
+2. In the plugin settings enter the key. Leave _Protect host_ empty and
+   the plugin finds the console with Ubiquiti's device discovery (UDP
+   broadcast on port 10001), as long as Signal K runs on the same network,
+   in a container with host networking. With several consoles running
+   Protect, the status lists them: enter the address of yours.
 
 UniFi consoles use a self-signed certificate. The plugin trusts the one it
 sees on the first connection and refuses any other afterwards, before it

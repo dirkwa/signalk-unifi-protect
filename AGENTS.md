@@ -13,6 +13,9 @@ official Integration API (API key, `X-API-KEY`) as on/off paths.
   checked against the pinned fingerprint before the key is sent.
 - `detections.ts` — pure: the event stream (`add` at the start, `update`
   with `end`) to path values per camera.
+- `discovery.ts` — finds the console when no host is set: Ubiquiti's
+  discovery broadcast (UDP 10001), then which device answers Protect's API
+  without the key.
 - `naming.ts` — the path segment per camera from its name.
 
 ## Contracts
