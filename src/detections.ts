@@ -109,10 +109,11 @@ export class Detections {
             const camera = this.cameras.get(item.device)
             const at = new Date(typeof item.start === 'number' ? item.start : nowMs)
             if (camera) {
-              return [
-                ...this.changes(nowMs),
-                { path: `${PATH_ROOT}.${camera.key}.lastMotion`, value: at.toISOString() }
-              ]
+              const path = `${PATH_ROOT}.${camera.key}.lastMotion`
+              const value = at.toISOString()
+              // Kept with the on/off values so refresh() sends it again too.
+              this.published.set(path, value)
+              return [...this.changes(nowMs), { path, value }]
             }
           }
         }
@@ -128,7 +129,7 @@ export class Detections {
   }
 
   /**
-   * Every on/off value, changed or not. Values that only change on an event
+   * Every value, changed or not. Values that only change on an event
    * would look stale to consumers that expire inputs (signalk-rules after
    * five minutes), so they are sent again regularly.
    */

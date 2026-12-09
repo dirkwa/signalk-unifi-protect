@@ -113,14 +113,15 @@ describe('Detections', () => {
     ])
   })
 
-  it('resends every value on refresh, expiring lost events first', () => {
+  it('resends every value on refresh, the last motion too, expiring lost events first', () => {
     const d = setup()
     d.handle(motionAdd('e1', COCKPIT, 0), 0)
     expect(d.refresh(1000)).toEqual([
       { path: 'unifiProtect.cockpit.motion', value: true },
       { path: 'unifiProtect.mast.motion', value: false },
       { path: 'unifiProtect.mast.person', value: false },
-      { path: 'unifiProtect.mast.vehicle', value: false }
+      { path: 'unifiProtect.mast.vehicle', value: false },
+      { path: 'unifiProtect.cockpit.lastMotion', value: '1970-01-01T00:00:00.000Z' }
     ])
     expect(d.refresh(MAX_EVENT_MS + 1)[0]).toEqual({
       path: 'unifiProtect.cockpit.motion',
