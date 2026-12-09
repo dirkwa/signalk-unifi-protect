@@ -76,6 +76,11 @@ export async function findUnifiDevices(listenMs = LISTEN_MS): Promise<UnifiDevic
       found.set(device.address, device)
     }
   })
+  // Every error ends up here: from bind, and from a socket that fails later.
+  let failure: Error | undefined
+  socket.on('error', (err) => {
+    failure ??= err
+  })
   try {
     await new Promise<void>((resolve, reject) => {
       socket.once('error', reject)
@@ -85,10 +90,25 @@ export async function findUnifiDevices(listenMs = LISTEN_MS): Promise<UnifiDevic
       })
     })
     socket.setBroadcast(true)
-    for (const address of broadcastAddresses()) {
-      socket.send(PROBE, DISCOVERY_PORT, address)
+    const addresses = broadcastAddresses()
+    let failedSends = 0
+    let lastSendError: Error | undefined
+    for (const address of addresses) {
+      // A network that is down fails its own broadcast only; the others go on.
+      socket.send(PROBE, DISCOVERY_PORT, address, (err) => {
+        if (err) {
+          failedSends++
+          lastSendError = err
+        }
+      })
     }
     await new Promise((resolve) => setTimeout(resolve, listenMs))
+    if (failedSends === addresses.length && lastSendError !== undefined) {
+      throw lastSendError
+    }
+    if (failure !== undefined && found.size === 0) {
+      throw failure
+    }
   } finally {
     socket.close()
   }

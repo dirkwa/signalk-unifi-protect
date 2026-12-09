@@ -182,6 +182,9 @@ export default function (app: ServerAPI): Plugin {
         }
       })
     } catch (err) {
+      if (!current()) {
+        return
+      }
       if (err instanceof HostNeeded) {
         app.setPluginError(err.message)
         return
