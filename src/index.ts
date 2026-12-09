@@ -9,8 +9,8 @@ import { CertificateChanged, ProtectClient, type Pin } from './protect-client.js
 const PLUGIN_ID = 'signalk-unifi-protect'
 const RETRY_MIN_MS = 5_000
 const RETRY_MAX_MS = 60_000
-/** Drops a motion event whose end Protect never sent. */
-const SWEEP_MS = 30_000
+/** Resends every value, and drops a motion event whose end Protect never sent. */
+const REFRESH_MS = 60_000
 
 function filePin(file: string, configured: string, onTrust: (fp: string) => void): Pin {
   return {
@@ -165,8 +165,8 @@ export default function (app: ServerAPI): Plugin {
         }
       )
       sweepTimer = setInterval(() => {
-        publish(detections.changes(Date.now()))
-      }, SWEEP_MS)
+        publish(detections.refresh(Date.now()))
+      }, REFRESH_MS)
       app.setPluginStatus(`Connecting to ${config.host}`)
       void connect(new ProtectClient(config.host.trim(), config.apiKey.trim(), pin), RETRY_MIN_MS)
     },

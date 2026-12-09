@@ -127,6 +127,16 @@ export class Detections {
     return this.changes(nowMs)
   }
 
+  /**
+   * Every on/off value, changed or not. Values that only change on an event
+   * would look stale to consumers that expire inputs (signalk-rules after
+   * five minutes), so they are sent again regularly.
+   */
+  refresh(nowMs: number): PathUpdate[] {
+    this.changes(nowMs)
+    return [...this.published].map(([path, value]) => ({ path, value }))
+  }
+
   changes(nowMs: number): PathUpdate[] {
     for (const [id, event] of this.active) {
       if (nowMs - event.seenMs > MAX_EVENT_MS) {
