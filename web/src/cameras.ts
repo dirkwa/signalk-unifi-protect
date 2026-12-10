@@ -2,6 +2,7 @@ import { followed, parseAnswer, type Camera } from './cameras-model.js'
 
 const API = '/plugins/signalk-unifi-protect'
 const POLL_MS = 1_000
+const RETRY_AFTER_ERROR_MS = 10_000
 /** Without a WebRTC connection by then, the page plays the MP4 stream instead. */
 const WEBRTC_WAIT_MS = 6_000
 const ICE_GATHER_MS = 2_000
@@ -36,6 +37,7 @@ let live = false
 let playing: { key: string; quality: string } | undefined
 let peer: RTCPeerConnection | undefined
 let fallbackTimer: ReturnType<typeof setTimeout> | undefined
+let retryAtMs = 0
 follow.checked = stored.follow ?? false
 qualitySelect.value = stored.quality === 'high' ? 'high' : 'medium'
 
@@ -103,6 +105,7 @@ async function playWebrtc(key: string, quality: string): Promise<void> {
       say('')
     }
     if (pc === peer && pc.connectionState === 'failed') {
+      clearTimeout(fallbackTimer)
       playMp4(key, quality)
     }
   })
@@ -167,6 +170,10 @@ video.addEventListener('playing', () => {
 
 video.addEventListener('error', () => {
   if (playing !== undefined) {
+    // Stopped, so a later poll starts over, but not at every poll while the
+    // camera stays unreachable.
+    stopVideo()
+    retryAtMs = Date.now() + RETRY_AFTER_ERROR_MS
     say('The video could not be played')
   }
 })
@@ -225,7 +232,7 @@ async function poll(): Promise<void> {
     if (!live) {
       stopVideo()
       say(answer.reason)
-    } else {
+    } else if (playing !== undefined || now >= retryAtMs) {
       show(shown)
     }
   } catch (err) {
