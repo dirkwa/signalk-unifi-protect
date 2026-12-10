@@ -22,8 +22,11 @@ One set per camera, named after the camera (`Cockpit Aft facing` becomes
 | `unifiProtect.<camera>.lastMotion`                       | when the last detection started (ISO 8601)                                              |
 
 Each path carries the camera's name as its display name. While the plugin
-has no connection to Protect, every path reads `false`: it cannot see
-motion then.
+has no connection to Protect, every on/off path reads `false`: it cannot
+see motion then. The paths are declared event driven, so the server's stale
+data detection leaves them alone, and every value is sent again each minute
+for consumers that expire old data themselves (signalk-rules). `lastMotion` has no value until
+the first detection after the plugin starts.
 
 Smart detections only arrive for the types switched on in Protect
 (camera settings, _Smart Detections_).
