@@ -37,7 +37,8 @@ let live = false
 let playing: { key: string; quality: string } | undefined
 let peer: RTCPeerConnection | undefined
 let fallbackTimer: ReturnType<typeof setTimeout> | undefined
-let retryAtMs = 0
+/** The stream that last failed to play, and when it may be tried again. */
+let failed: { key: string; quality: string; retryAtMs: number } | undefined
 follow.checked = stored.follow ?? false
 qualitySelect.value = stored.quality === 'high' ? 'high' : 'medium'
 
@@ -172,11 +173,22 @@ video.addEventListener('error', () => {
   if (playing !== undefined) {
     // Stopped, so a later poll starts over, but not at every poll while the
     // camera stays unreachable.
+    const { key, quality } = playing
     stopVideo()
-    retryAtMs = Date.now() + RETRY_AFTER_ERROR_MS
+    failed = { key, quality, retryAtMs: Date.now() + RETRY_AFTER_ERROR_MS }
     say('The video could not be played')
   }
 })
+
+function waitingAfterError(key: string | undefined, now: number): boolean {
+  return (
+    playing === undefined &&
+    failed !== undefined &&
+    failed.key === key &&
+    failed.quality === qualitySelect.value &&
+    now < failed.retryAtMs
+  )
+}
 
 function render(): void {
   nav.replaceChildren(
@@ -232,7 +244,7 @@ async function poll(): Promise<void> {
     if (!live) {
       stopVideo()
       say(answer.reason)
-    } else if (playing !== undefined || now >= retryAtMs) {
+    } else if (!waitingAfterError(shown, now)) {
       show(shown)
     }
   } catch (err) {
