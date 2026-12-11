@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cameras</title>
+    <link rel="stylesheet" href="./src/cameras.css" />
+  </head>
+  <body>
+    <header>
+      <nav id="cameras" aria-label="Cameras"></nav>
+      <label class="option"><input type="checkbox" id="follow" /> Follow motion</label>
+      <select id="quality" aria-label="Quality">
+        <option value="medium">Medium</option>
+        <option value="high">High</option>
+      </select>
+    </header>
+    <main>
+      <video id="video" autoplay muted playsinline></video>
+      <p id="message" hidden></p>
+    </main>
+    <script type="module" src="./src/cameras.ts"></script>
+  </body>
+</html>

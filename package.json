@@ -8,8 +8,8 @@
   "scripts": {
     "format": "prettier --write . && eslint --fix .",
     "ci-lint": "eslint . && prettier --check .",
-    "build": "vite build",
-    "typecheck": "tsc --noEmit -p tsconfig.eslint.json",
+    "build": "vite build && vite build -c vite.web.config.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.eslint.json && tsc --noEmit -p web/tsconfig.json",
     "test": "vitest run",
     "build:all": "npm run ci-lint && npm run typecheck && npm run build && npm run test",
     "prepublishOnly": "npm run build"
@@ -26,7 +26,8 @@
     "displayName": "UniFi Protect",
     "appIcon": "./assets/icon.svg",
     "recommends": [
-      "signalk-rules"
+      "signalk-rules",
+      "signalk-container"
     ],
     "screenshots": [
       "./docs/screenshots/rule-cockpit-light.png"
@@ -35,7 +36,8 @@
   "files": [
     "plugin/**/*",
     "assets/icon.svg",
-    "docs/screenshots/*.png"
+    "docs/screenshots/*.png",
+    "public/**/*"
   ],
   "engines": {
     "node": ">=24",
@@ -63,6 +65,7 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
+    "signalk-container-helper": "^0.16.0",
     "typebox": "^1.4.8",
     "ws": "^8.23.1"
   }

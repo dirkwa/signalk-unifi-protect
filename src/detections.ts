@@ -16,6 +16,13 @@ export interface PathMeta {
   description: string
 }
 
+export interface CameraState {
+  id: string
+  key: string
+  name: string
+  motion: boolean
+}
+
 interface ActiveEvent {
   camera: string
   types: readonly string[]
@@ -91,6 +98,16 @@ export class Detections {
       })
     }
     return meta
+  }
+
+  /** Each camera with its path segment and whether it sees motion now. */
+  list(): CameraState[] {
+    return [...this.cameras].map(([id, { key, info }]) => ({
+      id,
+      key,
+      name: info.name,
+      motion: this.published.get(`${PATH_ROOT}.${key}.motion`) === true
+    }))
   }
 
   handle(message: unknown, nowMs: number): PathUpdate[] {

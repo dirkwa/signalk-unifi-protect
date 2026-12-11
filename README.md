@@ -8,7 +8,9 @@ through the cockpit at night, raise an alarm when the mast camera sees a
 person at anchor.
 
 It uses Protect's official Integration API with an API key. No UniFi
-account password is needed and nothing on the console is changed.
+account password is needed. Motion detection changes nothing on the
+console; with live video on, watching a camera turns on the RTSPS stream
+of the chosen quality in Protect if it is off (see below).
 
 ## Paths
 
@@ -46,6 +48,30 @@ sees on the first connection and refuses any other afterwards, before it
 sends the key. When the console gets a new certificate, the plugin status
 shows its fingerprint; enter that in _Certificate fingerprint_ once you
 know the change was yours.
+
+## Live video
+
+With _Live video_ on, the plugin shows the cameras live in Freeboard-SK
+and other chartplotters with Plotter Extensions: a _Cameras_ button opens
+them in a window over the chart, and the split screen offers them beside
+it. A bar on top chooses the camera; _Follow motion_ switches to the
+camera that sees motion and stays on it for 10 s after the motion ends.
+
+The video comes from [go2rtc](https://github.com/AlexxIT/go2rtc), which
+the plugin runs in a container through the
+[signalk-container](https://www.npmjs.com/package/signalk-container)
+plugin. go2rtc passes the camera's stream through without re-encoding it,
+so it needs little CPU. Browsers on the boat's network receive it over
+WebRTC (port 8555 TCP and UDP, about 0.3 s behind); where WebRTC cannot
+connect, for example from outside the boat, the page plays an MP4 stream
+through Signal K instead, about a second behind. The go2rtc API listens on
+this computer only; everyone who may read Signal K data may watch.
+
+For the cameras watched, the plugin turns on Protect's RTSPS stream of the
+chosen quality (medium or high), the same as _Settings > Advanced > RTSPS_
+on the camera. go2rtc reads it without checking the console's
+certificate. Browsers play H.264 everywhere; for a camera with _Enhanced
+encoding_ (H.265) switched on, turn it off in Protect.
 
 ## Example rule
 

@@ -1,0 +1,262 @@
+import { followed, parseAnswer, type Camera } from './cameras-model.js'
+
+const API = '/plugins/signalk-unifi-protect'
+const POLL_MS = 1_000
+const RETRY_AFTER_ERROR_MS = 10_000
+/** Without a WebRTC connection by then, the page plays the MP4 stream instead. */
+const WEBRTC_WAIT_MS = 6_000
+const ICE_GATHER_MS = 2_000
+const STORE = 'signalk-unifi-protect.cameras'
+
+const nav = document.getElementById('cameras') as HTMLElement
+const follow = document.getElementById('follow') as HTMLInputElement
+const qualitySelect = document.getElementById('quality') as HTMLSelectElement
+const video = document.getElementById('video') as HTMLVideoElement
+const message = document.getElementById('message') as HTMLParagraphElement
+
+interface Stored {
+  camera?: string
+  follow?: boolean
+  quality?: string
+}
+
+function load(): Stored {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(STORE) ?? '{}')
+    return typeof stored === 'object' && stored !== null ? stored : {}
+  } catch {
+    return {}
+  }
+}
+
+const stored = load()
+let cameras: Camera[] = []
+let shown: string | undefined = stored.camera
+let shownMotionSeenMs: number | undefined
+let live = false
+let playing: { key: string; quality: string } | undefined
+let peer: RTCPeerConnection | undefined
+let fallbackTimer: ReturnType<typeof setTimeout> | undefined
+/** The stream that last failed to play, and when it may be tried again. */
+let failed: { key: string; quality: string; retryAtMs: number } | undefined
+follow.checked = stored.follow ?? false
+qualitySelect.value = stored.quality === 'high' ? 'high' : 'medium'
+
+function save(): void {
+  const value: Stored = { camera: shown, follow: follow.checked, quality: qualitySelect.value }
+  localStorage.setItem(STORE, JSON.stringify(value))
+}
+
+function say(text: string): void {
+  message.textContent = text
+  message.hidden = text === ''
+}
+
+function stopVideo(): void {
+  clearTimeout(fallbackTimer)
+  peer?.close()
+  peer = undefined
+  video.pause()
+  video.removeAttribute('src')
+  video.srcObject = null
+  playing = undefined
+}
+
+function streamUrl(key: string, quality: string, file: string): string {
+  return `${API}/live/${encodeURIComponent(key)}/${file}?quality=${encodeURIComponent(quality)}`
+}
+
+function playMp4(key: string, quality: string): void {
+  peer?.close()
+  peer = undefined
+  video.srcObject = null
+  video.src = streamUrl(key, quality, 'stream.mp4')
+  void video.play().catch(() => undefined)
+}
+
+async function gathered(pc: RTCPeerConnection): Promise<void> {
+  if (pc.iceGatheringState === 'complete') {
+    return
+  }
+  await new Promise<void>((resolve) => {
+    const done = (): void => {
+      if (pc.iceGatheringState === 'complete') {
+        resolve()
+      }
+    }
+    pc.addEventListener('icegatheringstatechange', done)
+    setTimeout(resolve, ICE_GATHER_MS)
+  })
+}
+
+async function playWebrtc(key: string, quality: string): Promise<void> {
+  const pc = new RTCPeerConnection()
+  peer = pc
+  const media = new MediaStream()
+  pc.addTransceiver('video', { direction: 'recvonly' })
+  pc.addTransceiver('audio', { direction: 'recvonly' })
+  pc.addEventListener('track', (event) => {
+    media.addTrack(event.track)
+    video.srcObject = media
+    void video.play().catch(() => undefined)
+  })
+  pc.addEventListener('connectionstatechange', () => {
+    if (pc === peer && pc.connectionState === 'connected') {
+      clearTimeout(fallbackTimer)
+      say('')
+    }
+    if (pc === peer && pc.connectionState === 'failed') {
+      clearTimeout(fallbackTimer)
+      playMp4(key, quality)
+    }
+  })
+  await pc.setLocalDescription(await pc.createOffer())
+  await gathered(pc)
+  const res = await fetch(streamUrl(key, quality, 'webrtc'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/sdp' },
+    body: pc.localDescription?.sdp ?? ''
+  })
+  if (!res.ok) {
+    throw new Error(await errorText(res))
+  }
+  if (pc !== peer) {
+    return
+  }
+  await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() })
+}
+
+async function errorText(res: Response): Promise<string> {
+  try {
+    const body: unknown = await res.json()
+    const error = (body as { error?: unknown }).error
+    return typeof error === 'string' ? error : `HTTP ${res.status}`
+  } catch {
+    return `HTTP ${res.status}`
+  }
+}
+
+function show(key: string | undefined): void {
+  const quality = qualitySelect.value
+  if (!live || key === undefined) {
+    stopVideo()
+    return
+  }
+  if (playing?.key === key && playing.quality === quality) {
+    return
+  }
+  stopVideo()
+  const attempt = { key, quality }
+  playing = attempt
+  say('Connecting…')
+  fallbackTimer = setTimeout(() => {
+    if (playing === attempt) {
+      playMp4(key, quality)
+    }
+  }, WEBRTC_WAIT_MS)
+  playWebrtc(key, quality).catch((err: unknown) => {
+    if (playing === attempt) {
+      clearTimeout(fallbackTimer)
+      console.warn(
+        `WebRTC failed, playing MP4: ${err instanceof Error ? err.message : String(err)}`
+      )
+      playMp4(key, quality)
+    }
+  })
+}
+
+video.addEventListener('playing', () => {
+  say('')
+})
+
+video.addEventListener('error', () => {
+  if (playing !== undefined) {
+    // Stopped, so a later poll starts over, but not at every poll while the
+    // camera stays unreachable.
+    const { key, quality } = playing
+    stopVideo()
+    failed = { key, quality, retryAtMs: Date.now() + RETRY_AFTER_ERROR_MS }
+    say('The video could not be played')
+  }
+})
+
+function waitingAfterError(key: string | undefined, now: number): boolean {
+  return (
+    playing === undefined &&
+    failed !== undefined &&
+    failed.key === key &&
+    failed.quality === qualitySelect.value &&
+    now < failed.retryAtMs
+  )
+}
+
+function render(): void {
+  nav.replaceChildren(
+    ...cameras.map((camera) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = camera.name
+      button.setAttribute('aria-pressed', String(camera.key === shown))
+      button.classList.toggle('motion', camera.motion)
+      button.addEventListener('click', () => {
+        shown = camera.key
+        shownMotionSeenMs = Date.now()
+        save()
+        render()
+        show(shown)
+      })
+      return button
+    })
+  )
+}
+
+async function poll(): Promise<void> {
+  try {
+    const res = await fetch(`${API}/cameras`, { cache: 'no-store' })
+    if (!res.ok) {
+      throw new Error(
+        res.status === 401 || res.status === 403
+          ? 'Sign in to see the cameras'
+          : `HTTP ${res.status}`
+      )
+    }
+    const answer = parseAnswer(await res.json())
+    if (answer === undefined) {
+      throw new Error('Unexpected answer from the plugin')
+    }
+    cameras = answer.cameras
+    live = answer.live
+    const now = Date.now()
+    if (cameras.find((c) => c.key === shown)?.motion) {
+      shownMotionSeenMs = now
+    }
+    if (follow.checked) {
+      const next = followed(cameras, shown, shownMotionSeenMs, now)
+      if (next !== shown) {
+        shown = next
+        shownMotionSeenMs = now
+      }
+    }
+    if (!cameras.some((c) => c.key === shown)) {
+      shown = cameras[0]?.key
+    }
+    render()
+    if (!live) {
+      stopVideo()
+      say(answer.reason)
+    } else if (!waitingAfterError(shown, now)) {
+      show(shown)
+    }
+  } catch (err) {
+    say(err instanceof Error ? err.message : String(err))
+  }
+}
+
+follow.addEventListener('change', save)
+qualitySelect.addEventListener('change', () => {
+  save()
+  show(shown)
+})
+
+void poll()
+setInterval(() => void poll(), POLL_MS)

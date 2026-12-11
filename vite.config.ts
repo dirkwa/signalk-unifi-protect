@@ -7,6 +7,8 @@ import checker from 'vite-plugin-checker'
 const here = fileURLToPath(new URL('.', import.meta.url))
 
 export default defineConfig({
+  // public/ is the camera page's build output, not assets for the plugin.
+  publicDir: false,
   build: {
     // A Node build: dependencies stay external and no browser shims are added.
     ssr: 'src/index.ts',

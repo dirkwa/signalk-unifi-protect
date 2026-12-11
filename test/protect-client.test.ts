@@ -18,9 +18,11 @@ const KEY = 'test-api-key'
 
 let server: Server | undefined
 const seenKeys: (string | undefined)[] = []
+const posted: string[] = []
 
 afterEach(async () => {
   seenKeys.length = 0
+  posted.length = 0
   await new Promise<void>((resolve) => {
     if (server) {
       server.close(() => {
@@ -36,6 +38,20 @@ afterEach(async () => {
 async function console_(): Promise<string> {
   server = createServer({ key: fixture('console.key'), cert: CERT }, (req, res) => {
     seenKeys.push(req.headers['x-api-key'] as string | undefined)
+    if (req.url === '/proxy/protect/integration/v1/cameras/c1/rtsps-stream') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      if (req.method === 'POST') {
+        let body = ''
+        req.on('data', (chunk: Buffer) => (body += chunk.toString()))
+        req.on('end', () => {
+          posted.push(body)
+          res.end(JSON.stringify({ medium: 'rtsps://127.0.0.1:7441/m?enableSrtp' }))
+        })
+        return
+      }
+      res.end(JSON.stringify({ high: 'rtsps://127.0.0.1:7441/h?enableSrtp', medium: null }))
+      return
+    }
     if (req.url === '/proxy/protect/integration/v1/cameras') {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify([{ id: 'c1', name: 'Cockpit' }, { bogus: true }]))
@@ -96,5 +112,13 @@ describe('ProtectClient', () => {
     ws.close()
     expect(JSON.parse(message)).toMatchObject({ type: 'add', item: { id: 'e1' } })
     expect(seenKeys).toEqual([KEY])
+  })
+
+  it('uses an RTSPS stream Protect has and turns on a missing one', async () => {
+    const client = new ProtectClient(await console_(), KEY, memoryPin())
+    expect(await client.rtspsStream('c1', 'high')).toBe('rtsps://127.0.0.1:7441/h?enableSrtp')
+    expect(posted).toEqual([])
+    expect(await client.rtspsStream('c1', 'medium')).toBe('rtsps://127.0.0.1:7441/m?enableSrtp')
+    expect(posted.map((b) => JSON.parse(b) as unknown)).toEqual([{ qualities: ['medium'] }])
   })
 })

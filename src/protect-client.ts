@@ -63,6 +63,17 @@ export interface ProtectCamera {
   featureFlags?: { smartDetectTypes?: string[] }
 }
 
+export const STREAM_QUALITIES = ['high', 'medium', 'low'] as const
+export type StreamQuality = (typeof STREAM_QUALITIES)[number]
+
+function streamUrl(body: unknown, quality: StreamQuality): string | undefined {
+  if (typeof body !== 'object' || body === null) {
+    return undefined
+  }
+  const url = (body as Record<string, unknown>)[quality]
+  return typeof url === 'string' && url !== '' ? url : undefined
+}
+
 export class ProtectClient {
   constructor(
     private readonly host: string,
@@ -70,13 +81,24 @@ export class ProtectClient {
     private readonly pin: Pin
   ) {}
 
-  async get(path: string): Promise<unknown> {
+  get(path: string): Promise<unknown> {
+    return this.call('GET', path)
+  }
+
+  private async call(method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> {
     const socket = await pinnedSocket(this.host, this.pin)
+    const payload = body === undefined ? undefined : JSON.stringify(body)
     return new Promise((resolve, reject) => {
       const req = request(
         {
+          method,
           path: API_ROOT + path,
-          headers: { Host: this.host, 'X-API-KEY': this.apiKey, Accept: 'application/json' },
+          headers: {
+            Host: this.host,
+            'X-API-KEY': this.apiKey,
+            Accept: 'application/json',
+            ...(payload === undefined ? {} : { 'Content-Type': 'application/json' })
+          },
           createConnection: () => socket,
           timeout: REQUEST_TIMEOUT_MS
         },
@@ -84,22 +106,23 @@ export class ProtectClient {
           const chunks: Buffer[] = []
           res.on('data', (chunk: Buffer) => chunks.push(chunk))
           res.on('end', () => {
-            const body = Buffer.concat(chunks).toString('utf8')
-            if (res.statusCode !== 200) {
-              reject(new Error(`GET ${path} answered ${res.statusCode}`))
+            const text = Buffer.concat(chunks).toString('utf8')
+            const status = res.statusCode ?? 0
+            if (status < 200 || status > 299) {
+              reject(new Error(`${method} ${path} answered ${status}`))
               return
             }
             try {
-              resolve(JSON.parse(body))
+              resolve(JSON.parse(text))
             } catch {
-              reject(new Error(`GET ${path} answered no JSON`))
+              reject(new Error(`${method} ${path} answered no JSON`))
             }
           })
         }
       )
-      req.on('timeout', () => req.destroy(new Error(`GET ${path} timed out`)))
+      req.on('timeout', () => req.destroy(new Error(`${method} ${path} timed out`)))
       req.on('error', reject)
-      req.end()
+      req.end(payload)
     })
   }
 
@@ -115,6 +138,23 @@ export class ProtectClient {
         typeof (c as ProtectCamera).id === 'string' &&
         typeof (c as ProtectCamera).name === 'string'
     )
+  }
+
+  /**
+   * The camera's RTSPS address for one quality, enabling that stream on the
+   * camera first when Protect has none for it yet.
+   */
+  async rtspsStream(cameraId: string, quality: StreamQuality): Promise<string> {
+    const path = `/cameras/${encodeURIComponent(cameraId)}/rtsps-stream`
+    const existing = streamUrl(await this.get(path), quality)
+    if (existing !== undefined) {
+      return existing
+    }
+    const created = streamUrl(await this.call('POST', path, { qualities: [quality] }), quality)
+    if (created === undefined) {
+      throw new Error(`Protect gave no ${quality} stream for camera ${cameraId}`)
+    }
+    return created
   }
 
   async events(): Promise<WebSocket> {
