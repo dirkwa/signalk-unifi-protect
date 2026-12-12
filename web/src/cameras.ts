@@ -243,7 +243,12 @@ video.addEventListener('loadedmetadata', () => {
 })
 
 video.addEventListener('error', () => {
-  if (playing?.noWebrtcVideo === true) {
+  // After a WebRTC answer without video, an MP4 the browser refuses is the
+  // codec; a network error is retried as any other.
+  if (
+    playing?.noWebrtcVideo === true &&
+    video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+  ) {
     cannotPlay(playing.key)
   } else if (playing !== undefined) {
     // Stopped, so a later poll starts over, but not at every poll while the
