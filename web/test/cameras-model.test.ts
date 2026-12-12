@@ -74,6 +74,15 @@ describe('answerSendsVideo', () => {
     expect(answerSendsVideo(sdp([...session, 'a=inactive'], video('a=mid:0')))).toBe(false)
   })
 
+  it('prefers the direction of the video section to that of the session', () => {
+    expect(answerSendsVideo(sdp([...session, 'a=inactive'], video('a=sendonly')))).toBe(true)
+    expect(answerSendsVideo(sdp(session, video('a=recvonly'), audio))).toBe(false)
+  })
+
+  it('is true when any of several video sections sends', () => {
+    expect(answerSendsVideo(sdp(session, video('a=inactive'), video('a=sendrecv')))).toBe(true)
+  })
+
   it('reads answers with bare line feeds', () => {
     expect(answerSendsVideo(sdp(session, video('a=sendonly')).replaceAll('\r\n', '\n'))).toBe(true)
   })

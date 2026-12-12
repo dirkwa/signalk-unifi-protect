@@ -34,14 +34,16 @@ let cameras: Camera[] = []
 let shown: string | undefined = stored.camera
 let shownMotionSeenMs: number | undefined
 let live = false
-let playing: { key: string; quality: string } | undefined
+/** The stream being played; `noWebrtcVideo` once go2rtc answered WebRTC without video. */
+let playing: { key: string; quality: string; noWebrtcVideo?: boolean } | undefined
 let peer: RTCPeerConnection | undefined
 let fallbackTimer: ReturnType<typeof setTimeout> | undefined
 /** The stream that last failed to play, and when it may be tried again. */
 let failed: { key: string; quality: string; retryAtMs: number } | undefined
 /**
- * Cameras whose video this browser cannot play. Only a click on one tries
- * it again, for example after Enhanced encoding was turned off in Protect.
+ * Cameras whose video this browser cannot play. Polls leave them be; a click
+ * on one, or a change of quality, tries it again, for example after
+ * Enhanced encoding was turned off in Protect.
  */
 const noVideo = new Set<string>()
 /** The camera Follow motion last switched away from, to go back to. */
@@ -160,7 +162,7 @@ function show(key: string | undefined): void {
     return
   }
   stopVideo()
-  const attempt = { key, quality }
+  const attempt: NonNullable<typeof playing> = { key, quality }
   playing = attempt
   say('Connecting…')
   fallbackTimer = setTimeout(() => {
@@ -172,11 +174,14 @@ function show(key: string | undefined): void {
     if (playing !== attempt) {
       return
     }
+    clearTimeout(fallbackTimer)
     if (err instanceof NoVideo) {
-      cannotPlay(key)
+      // Some browsers decode H.265 in MP4, though not over WebRTC; where it
+      // fails, 'loadedmetadata' or 'error' below says so.
+      attempt.noWebrtcVideo = true
+      playMp4(key, quality)
       return
     }
-    clearTimeout(fallbackTimer)
     console.warn(`WebRTC failed, playing MP4: ${err instanceof Error ? err.message : String(err)}`)
     playMp4(key, quality)
   })
@@ -201,10 +206,14 @@ function cannotPlay(key: string): void {
     }
   }
   render()
+  say(noVideoText(key))
+}
+
+function noVideoText(key: string): string {
   const name = cameras.find((c) => c.key === key)?.name ?? key
-  say(
-    `${name} sends video this browser cannot play live (H.265). ` +
-      'Turn off Enhanced encoding for this camera in UniFi Protect.'
+  return (
+    `${name} sends video this browser cannot play, probably H.265. ` +
+    'Turn off Enhanced encoding for this camera in UniFi Protect.'
   )
 }
 
@@ -220,7 +229,9 @@ video.addEventListener('loadedmetadata', () => {
 })
 
 video.addEventListener('error', () => {
-  if (playing !== undefined) {
+  if (playing?.noWebrtcVideo === true) {
+    cannotPlay(playing.key)
+  } else if (playing !== undefined) {
     // Stopped, so a later poll starts over, but not at every poll while the
     // camera stays unreachable.
     const { key, quality } = playing
@@ -302,7 +313,11 @@ async function poll(): Promise<void> {
       stopVideo()
       say(answer.reason)
     } else if (shown !== undefined && noVideo.has(shown)) {
-      // The message stays until a click on a camera.
+      // Not tried again; after a restart, the message comes back.
+      if (playing !== undefined) {
+        stopVideo()
+      }
+      say(noVideoText(shown))
     } else if (!waitingAfterError(shown, now)) {
       show(shown)
     }
