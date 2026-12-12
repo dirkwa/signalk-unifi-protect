@@ -6,7 +6,7 @@ const RETRY_AFTER_ERROR_MS = 10_000
 /** Without a WebRTC connection by then, the page plays the MP4 stream instead. */
 const WEBRTC_WAIT_MS = 6_000
 const ICE_GATHER_MS = 2_000
-/** How long the check whether the server sends a refused MP4 stream may take. */
+/** How long the check of a refused MP4 stream's type may take. */
 const SERVED_CHECK_MS = 8_000
 const STORE = 'signalk-unifi-protect.cameras'
 
@@ -256,8 +256,11 @@ video.addEventListener('loadedmetadata', () => {
   }
 })
 
-/** Whether the server answers the MP4 stream with video, not with an error. */
-async function served(key: string, quality: string): Promise<boolean> {
+/**
+ * The MP4 stream's type as the server sends it, with go2rtc's codecs
+ * (`video/mp4; codecs="hvc1…"`); undefined for an error answer.
+ */
+async function servedType(key: string, quality: string): Promise<string | undefined> {
   const controller = new AbortController()
   const timer = setTimeout(() => {
     controller.abort()
@@ -267,9 +270,10 @@ async function served(key: string, quality: string): Promise<boolean> {
       cache: 'no-store',
       signal: controller.signal
     })
-    return res.ok && (res.headers.get('Content-Type') ?? '').startsWith('video/')
+    const type = res.headers.get('Content-Type') ?? ''
+    return res.ok && type.startsWith('video/') ? type : undefined
   } catch {
-    return false
+    return undefined
   } finally {
     clearTimeout(timer)
     // Ends the stream once its headers are read.
@@ -278,13 +282,19 @@ async function served(key: string, quality: string): Promise<boolean> {
 }
 
 /**
- * After a WebRTC answer without video, a refused MP4 is the codec, unless the
- * refusal was the server's error answer. Applies while the failed attempt is
- * still the last one: no other has started or failed since.
+ * After a WebRTC answer without video and a refused MP4, the camera is marked
+ * when the server does send the stream and the browser says it cannot play
+ * its codecs; a refusal by a server error or a passing network fault stays
+ * on the retry path. Applies while the failed attempt is still the last one.
  */
 function blameCodecIfServed(attempt: Attempt): void {
-  void served(attempt.key, attempt.quality).then((ok) => {
-    if (ok && failed?.attempt === attempt && playing === undefined && shown === attempt.key) {
+  void servedType(attempt.key, attempt.quality).then((type) => {
+    const current =
+      failed?.attempt === attempt &&
+      playing === undefined &&
+      shown === attempt.key &&
+      qualitySelect.value === attempt.quality
+    if (current && type !== undefined && video.canPlayType(type) === '') {
       cannotPlay(attempt.key)
     }
   })
