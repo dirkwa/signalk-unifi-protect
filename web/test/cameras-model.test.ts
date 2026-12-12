@@ -79,6 +79,10 @@ describe('answerSendsVideo', () => {
     expect(answerSendsVideo(sdp(session, video('a=recvonly'), audio))).toBe(false)
   })
 
+  it('reads the direction from attributes only', () => {
+    expect(answerSendsVideo(sdp(['v=0', 's=inactive', 't=0 0'], video('a=mid:0')))).toBe(true)
+  })
+
   it('is true when any of several video sections sends', () => {
     expect(answerSendsVideo(sdp(session, video('a=inactive'), video('a=sendrecv')))).toBe(true)
   })

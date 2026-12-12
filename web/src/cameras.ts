@@ -101,7 +101,8 @@ async function gathered(pc: RTCPeerConnection): Promise<void> {
   })
 }
 
-async function playWebrtc(key: string, quality: string): Promise<void> {
+async function playWebrtc(attempt: NonNullable<typeof playing>): Promise<void> {
+  const { key, quality } = attempt
   const pc = new RTCPeerConnection()
   peer = pc
   const media = new MediaStream()
@@ -133,11 +134,19 @@ async function playWebrtc(key: string, quality: string): Promise<void> {
     throw new Error(await errorText(res))
   }
   const sdp = await res.text()
+  if (!answerSendsVideo(sdp)) {
+    if (pc === peer) {
+      attempt.noWebrtcVideo = true
+      throw new NoVideo()
+    }
+    // The MP4 fallback already runs: unless it shows video, its 'error' then
+    // means the codec.
+    if (playing === attempt && video.videoWidth === 0) {
+      attempt.noWebrtcVideo = true
+    }
+  }
   if (pc !== peer) {
     return
-  }
-  if (!answerSendsVideo(sdp)) {
-    throw new NoVideo()
   }
   await pc.setRemoteDescription({ type: 'answer', sdp })
 }
@@ -170,7 +179,7 @@ function show(key: string | undefined): void {
       playMp4(key, quality)
     }
   }, WEBRTC_WAIT_MS)
-  playWebrtc(key, quality).catch((err: unknown) => {
+  playWebrtc(attempt).catch((err: unknown) => {
     if (playing !== attempt) {
       return
     }
@@ -178,7 +187,6 @@ function show(key: string | undefined): void {
     if (err instanceof NoVideo) {
       // Some browsers decode H.265 in MP4, though not over WebRTC; where it
       // fails, 'loadedmetadata' or 'error' below says so.
-      attempt.noWebrtcVideo = true
       playMp4(key, quality)
       return
     }
@@ -223,8 +231,14 @@ video.addEventListener('playing', () => {
 
 // An MP4 stream whose video the browser cannot decode plays its sound alone.
 video.addEventListener('loadedmetadata', () => {
-  if (playing !== undefined && video.srcObject === null && video.videoWidth === 0) {
+  if (playing === undefined || video.srcObject !== null) {
+    return
+  }
+  if (video.videoWidth === 0) {
     cannotPlay(playing.key)
+  } else {
+    // It decodes the video, so a later error is the network's, not the codec's.
+    playing.noWebrtcVideo = false
   }
 })
 
@@ -329,6 +343,10 @@ async function poll(): Promise<void> {
 follow.addEventListener('change', save)
 qualitySelect.addEventListener('change', () => {
   save()
+  if (shown !== undefined) {
+    noVideo.delete(shown)
+  }
+  render()
   show(shown)
 })
 

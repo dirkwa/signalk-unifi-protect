@@ -65,7 +65,10 @@ export function followed(
 const DIRECTIONS = ['sendrecv', 'sendonly', 'recvonly', 'inactive']
 
 function direction(lines: readonly string[]): string | undefined {
-  return lines.map((line) => line.slice(2)).find((value) => DIRECTIONS.includes(value))
+  return lines
+    .filter((line) => line.startsWith('a='))
+    .map((line) => line.slice(2))
+    .find((value) => DIRECTIONS.includes(value))
 }
 
 /**
