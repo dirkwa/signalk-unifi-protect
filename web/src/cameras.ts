@@ -6,6 +6,8 @@ const RETRY_AFTER_ERROR_MS = 10_000
 /** Without a WebRTC connection by then, the page plays the MP4 stream instead. */
 const WEBRTC_WAIT_MS = 6_000
 const ICE_GATHER_MS = 2_000
+/** How long the check whether the server sends a refused MP4 stream may take. */
+const SERVED_CHECK_MS = 5_000
 const STORE = 'signalk-unifi-protect.cameras'
 
 const nav = document.getElementById('cameras') as HTMLElement
@@ -242,21 +244,47 @@ video.addEventListener('loadedmetadata', () => {
   }
 })
 
+/** Whether the server answers the MP4 stream with video, not with an error. */
+async function served(key: string, quality: string): Promise<boolean> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    controller.abort()
+  }, SERVED_CHECK_MS)
+  try {
+    const res = await fetch(streamUrl(key, quality, 'stream.mp4'), {
+      cache: 'no-store',
+      signal: controller.signal
+    })
+    return res.ok && (res.headers.get('Content-Type') ?? '').startsWith('video/')
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+    // Ends the stream once its headers are read.
+    controller.abort()
+  }
+}
+
 video.addEventListener('error', () => {
-  // After a WebRTC answer without video, an MP4 the browser refuses is the
-  // codec; a network error is retried as any other.
-  if (
-    playing?.noWebrtcVideo === true &&
-    video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
-  ) {
-    cannotPlay(playing.key)
-  } else if (playing !== undefined) {
-    // Stopped, so a later poll starts over, but not at every poll while the
-    // camera stays unreachable.
-    const { key, quality } = playing
-    stopVideo()
-    failed = { key, quality, retryAtMs: Date.now() + RETRY_AFTER_ERROR_MS }
-    say('The video could not be played')
+  const attempt = playing
+  if (attempt === undefined) {
+    return
+  }
+  // Stopped, so a later poll starts over, but not at every poll while the
+  // camera stays unreachable.
+  const { key, quality } = attempt
+  const refused = video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+  stopVideo()
+  failed = { key, quality, retryAtMs: Date.now() + RETRY_AFTER_ERROR_MS }
+  say('The video could not be played')
+  // After a WebRTC answer without video, a refused MP4 is the codec, unless
+  // the refusal was the server's error answer.
+  if (attempt.noWebrtcVideo === true && refused) {
+    void served(key, quality).then((ok) => {
+      if (ok && playing === undefined && shown === key) {
+        cannotPlay(key)
+      }
+    })
   }
 })
 
