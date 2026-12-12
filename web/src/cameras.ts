@@ -1,4 +1,4 @@
-import { followed, parseAnswer, type Camera } from './cameras-model.js'
+import { answerSendsVideo, followed, parseAnswer, type Camera } from './cameras-model.js'
 
 const API = '/plugins/signalk-unifi-protect'
 const POLL_MS = 1_000
@@ -39,6 +39,16 @@ let peer: RTCPeerConnection | undefined
 let fallbackTimer: ReturnType<typeof setTimeout> | undefined
 /** The stream that last failed to play, and when it may be tried again. */
 let failed: { key: string; quality: string; retryAtMs: number } | undefined
+/**
+ * Cameras whose video this browser cannot play. Only a click on one tries
+ * it again, for example after Enhanced encoding was turned off in Protect.
+ */
+const noVideo = new Set<string>()
+/** The camera Follow motion last switched away from, to go back to. */
+let followedFrom: string | undefined
+
+/** The camera's video is in a codec this browser cannot play. */
+class NoVideo extends Error {}
 follow.checked = stored.follow ?? false
 qualitySelect.value = stored.quality === 'high' ? 'high' : 'medium'
 
@@ -120,10 +130,14 @@ async function playWebrtc(key: string, quality: string): Promise<void> {
   if (!res.ok) {
     throw new Error(await errorText(res))
   }
+  const sdp = await res.text()
   if (pc !== peer) {
     return
   }
-  await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() })
+  if (!answerSendsVideo(sdp)) {
+    throw new NoVideo()
+  }
+  await pc.setRemoteDescription({ type: 'answer', sdp })
 }
 
 async function errorText(res: Response): Promise<string> {
@@ -155,18 +169,54 @@ function show(key: string | undefined): void {
     }
   }, WEBRTC_WAIT_MS)
   playWebrtc(key, quality).catch((err: unknown) => {
-    if (playing === attempt) {
-      clearTimeout(fallbackTimer)
-      console.warn(
-        `WebRTC failed, playing MP4: ${err instanceof Error ? err.message : String(err)}`
-      )
-      playMp4(key, quality)
+    if (playing !== attempt) {
+      return
     }
+    if (err instanceof NoVideo) {
+      cannotPlay(key)
+      return
+    }
+    clearTimeout(fallbackTimer)
+    console.warn(`WebRTC failed, playing MP4: ${err instanceof Error ? err.message : String(err)}`)
+    playMp4(key, quality)
   })
+}
+
+/**
+ * Instead of a black picture: back to the camera Follow motion left for this
+ * one, or else a message saying what to change.
+ */
+function cannotPlay(key: string): void {
+  stopVideo()
+  noVideo.add(key)
+  const back = followedFrom
+  followedFrom = undefined
+  if (follow.checked && back !== undefined && !noVideo.has(back)) {
+    if (cameras.some((c) => c.key === back)) {
+      shown = back
+      shownMotionSeenMs = undefined
+      render()
+      show(shown)
+      return
+    }
+  }
+  render()
+  const name = cameras.find((c) => c.key === key)?.name ?? key
+  say(
+    `${name} sends video this browser cannot play live (H.265). ` +
+      'Turn off Enhanced encoding for this camera in UniFi Protect.'
+  )
 }
 
 video.addEventListener('playing', () => {
   say('')
+})
+
+// An MP4 stream whose video the browser cannot decode plays its sound alone.
+video.addEventListener('loadedmetadata', () => {
+  if (playing !== undefined && video.srcObject === null && video.videoWidth === 0) {
+    cannotPlay(playing.key)
+  }
 })
 
 video.addEventListener('error', () => {
@@ -198,7 +248,13 @@ function render(): void {
       button.textContent = camera.name
       button.setAttribute('aria-pressed', String(camera.key === shown))
       button.classList.toggle('motion', camera.motion)
+      if (noVideo.has(camera.key)) {
+        button.classList.add('no-video')
+        button.title = 'This browser cannot play the video of this camera'
+      }
       button.addEventListener('click', () => {
+        noVideo.delete(camera.key)
+        followedFrom = undefined
         shown = camera.key
         shownMotionSeenMs = Date.now()
         save()
@@ -231,8 +287,9 @@ async function poll(): Promise<void> {
       shownMotionSeenMs = now
     }
     if (follow.checked) {
-      const next = followed(cameras, shown, shownMotionSeenMs, now)
+      const next = followed(cameras, shown, shownMotionSeenMs, now, noVideo)
       if (next !== shown) {
+        followedFrom = shown
         shown = next
         shownMotionSeenMs = now
       }
@@ -244,6 +301,8 @@ async function poll(): Promise<void> {
     if (!live) {
       stopVideo()
       say(answer.reason)
+    } else if (shown !== undefined && noVideo.has(shown)) {
+      // The message stays until a click on a camera.
     } else if (!waitingAfterError(shown, now)) {
       show(shown)
     }

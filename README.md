@@ -71,7 +71,9 @@ For the cameras watched, the plugin turns on Protect's RTSPS stream of the
 chosen quality (medium or high), the same as _Settings > Advanced > RTSPS_
 on the camera. go2rtc reads it without checking the console's
 certificate. Browsers play H.264 everywhere; for a camera with _Enhanced
-encoding_ (H.265) switched on, turn it off in Protect.
+encoding_ (H.265) switched on, turn it off in Protect. Until then the page
+says so instead of showing a black picture, dims the camera's button, and
+_Follow motion_ passes the camera by.
 
 ## Example rule
 

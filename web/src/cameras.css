@@ -51,6 +51,10 @@ nav button.motion {
   border-color: #e53935;
 }
 
+nav button.no-video {
+  opacity: 0.5;
+}
+
 .option {
   flex: none;
   white-space: nowrap;

@@ -38,15 +38,17 @@ export function parseAnswer(body: unknown): CamerasAnswer | undefined {
 /**
  * The camera to show while following motion: the one shown keeps the screen
  * while it sees motion, and for a while after; then the first camera that
- * sees motion takes it.
+ * sees motion takes it. Cameras in `skip`, whose video the browser cannot
+ * play, neither take the screen nor keep it.
  */
 export function followed(
   cameras: readonly Camera[],
   shown: string | undefined,
   shownMotionSeenMs: number | undefined,
-  nowMs: number
+  nowMs: number,
+  skip: ReadonlySet<string> = new Set()
 ): string | undefined {
-  const current = cameras.find((c) => c.key === shown)
+  const current = cameras.find((c) => c.key === shown && !skip.has(c.key))
   if (current?.motion) {
     return shown
   }
@@ -57,5 +59,32 @@ export function followed(
   if (holding) {
     return shown
   }
-  return cameras.find((c) => c.motion)?.key ?? shown
+  return cameras.find((c) => c.motion && !skip.has(c.key))?.key ?? shown
+}
+
+const DIRECTIONS = ['sendrecv', 'sendonly', 'recvonly', 'inactive']
+
+function direction(lines: readonly string[]): string | undefined {
+  return lines.map((line) => line.slice(2)).find((value) => DIRECTIONS.includes(value))
+}
+
+/**
+ * Whether a WebRTC answer from go2rtc sends video. To a browser that offers
+ * none of the camera's codecs, such as H.265 from a camera with Protect's
+ * Enhanced encoding, go2rtc answers with the video inactive and sends the
+ * sound alone.
+ */
+export function answerSendsVideo(sdp: string): boolean {
+  const [session = [], ...media] = sdp
+    .split(/\r?\n(?=m=)/)
+    .map((section) => section.split(/\r?\n/).filter((line) => line !== ''))
+  const sessionDirection = direction(session) ?? 'sendrecv'
+  return media.some((lines) => {
+    const port = /^m=video (\d+)/.exec(lines[0] ?? '')?.[1]
+    if (port === undefined || port === '0') {
+      return false
+    }
+    const sends = direction(lines) ?? sessionDirection
+    return sends === 'sendrecv' || sends === 'sendonly'
+  })
 }
