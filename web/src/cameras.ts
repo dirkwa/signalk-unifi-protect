@@ -185,6 +185,9 @@ function show(key: string | undefined): void {
     return
   }
   stopVideo()
+  // A new attempt supersedes the last failure, and with it a codec check
+  // still pending for it.
+  failed = undefined
   const attempt: Attempt = { key, quality }
   playing = attempt
   say('Connecting…')
