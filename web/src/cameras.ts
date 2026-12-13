@@ -1,4 +1,4 @@
-import { followed, parseAnswer, type Camera } from './cameras-model.js'
+import { answerSendsVideo, followed, parseAnswer, type Camera } from './cameras-model.js'
 
 const API = '/plugins/signalk-unifi-protect'
 const POLL_MS = 1_000
@@ -6,6 +6,8 @@ const RETRY_AFTER_ERROR_MS = 10_000
 /** Without a WebRTC connection by then, the page plays the MP4 stream instead. */
 const WEBRTC_WAIT_MS = 6_000
 const ICE_GATHER_MS = 2_000
+/** How long the check of a refused MP4 stream's type may take. */
+const SERVED_CHECK_MS = 8_000
 const STORE = 'signalk-unifi-protect.cameras'
 
 const nav = document.getElementById('cameras') as HTMLElement
@@ -34,11 +36,32 @@ let cameras: Camera[] = []
 let shown: string | undefined = stored.camera
 let shownMotionSeenMs: number | undefined
 let live = false
-let playing: { key: string; quality: string } | undefined
+/** One try to play a camera's stream. */
+interface Attempt {
+  key: string
+  quality: string
+  /** go2rtc answered WebRTC without video. */
+  noWebrtcVideo?: boolean
+  /** The browser refused the MP4 stream as a source it cannot play. */
+  refused?: boolean
+}
+
+let playing: Attempt | undefined
 let peer: RTCPeerConnection | undefined
 let fallbackTimer: ReturnType<typeof setTimeout> | undefined
 /** The stream that last failed to play, and when it may be tried again. */
-let failed: { key: string; quality: string; retryAtMs: number } | undefined
+let failed: { key: string; quality: string; retryAtMs: number; attempt: Attempt } | undefined
+/**
+ * Cameras whose video this browser cannot play. Polls leave them be; a click
+ * on one tries it again, and a change of quality all of them, for example
+ * after Enhanced encoding was turned off in Protect.
+ */
+const noVideo = new Set<string>()
+/** The camera Follow motion last switched away from, to go back to. */
+let followedFrom: string | undefined
+
+/** The camera's video is in a codec this browser cannot play. */
+class NoVideo extends Error {}
 follow.checked = stored.follow ?? false
 qualitySelect.value = stored.quality === 'high' ? 'high' : 'medium'
 
@@ -89,7 +112,8 @@ async function gathered(pc: RTCPeerConnection): Promise<void> {
   })
 }
 
-async function playWebrtc(key: string, quality: string): Promise<void> {
+async function playWebrtc(attempt: Attempt): Promise<void> {
+  const { key, quality } = attempt
   const pc = new RTCPeerConnection()
   peer = pc
   const media = new MediaStream()
@@ -120,10 +144,25 @@ async function playWebrtc(key: string, quality: string): Promise<void> {
   if (!res.ok) {
     throw new Error(await errorText(res))
   }
+  const sdp = await res.text()
+  if (!answerSendsVideo(sdp)) {
+    if (pc === peer) {
+      attempt.noWebrtcVideo = true
+      throw new NoVideo()
+    }
+    // The MP4 fallback already runs: unless it shows video, its 'error' then
+    // means the codec. Or it already failed, refused.
+    if (playing === attempt && video.videoWidth === 0) {
+      attempt.noWebrtcVideo = true
+    } else if (failed?.attempt === attempt && attempt.refused === true) {
+      attempt.noWebrtcVideo = true
+      blameCodecIfServed(attempt)
+    }
+  }
   if (pc !== peer) {
     return
   }
-  await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() })
+  await pc.setRemoteDescription({ type: 'answer', sdp })
 }
 
 async function errorText(res: Response): Promise<string> {
@@ -146,7 +185,10 @@ function show(key: string | undefined): void {
     return
   }
   stopVideo()
-  const attempt = { key, quality }
+  // A new attempt supersedes the last failure, and with it a codec check
+  // still pending for it.
+  failed = undefined
+  const attempt: Attempt = { key, quality }
   playing = attempt
   say('Connecting…')
   fallbackTimer = setTimeout(() => {
@@ -154,29 +196,131 @@ function show(key: string | undefined): void {
       playMp4(key, quality)
     }
   }, WEBRTC_WAIT_MS)
-  playWebrtc(key, quality).catch((err: unknown) => {
-    if (playing === attempt) {
-      clearTimeout(fallbackTimer)
-      console.warn(
-        `WebRTC failed, playing MP4: ${err instanceof Error ? err.message : String(err)}`
-      )
-      playMp4(key, quality)
+  playWebrtc(attempt).catch((err: unknown) => {
+    if (playing !== attempt) {
+      return
     }
+    clearTimeout(fallbackTimer)
+    if (err instanceof NoVideo) {
+      // Some browsers decode H.265 in MP4, though not over WebRTC; where it
+      // fails, 'loadedmetadata' or 'error' below says so.
+      playMp4(key, quality)
+      return
+    }
+    console.warn(`WebRTC failed, playing MP4: ${err instanceof Error ? err.message : String(err)}`)
+    playMp4(key, quality)
   })
+}
+
+/**
+ * Instead of a black picture: back to the camera Follow motion left for this
+ * one, or else a message saying what to change.
+ */
+function cannotPlay(key: string): void {
+  stopVideo()
+  noVideo.add(key)
+  const back = followedFrom
+  followedFrom = undefined
+  if (follow.checked && back !== undefined && !noVideo.has(back)) {
+    if (cameras.some((c) => c.key === back)) {
+      shown = back
+      shownMotionSeenMs = undefined
+      render()
+      show(shown)
+      return
+    }
+  }
+  render()
+  say(noVideoText(key))
+}
+
+function noVideoText(key: string): string {
+  const name = cameras.find((c) => c.key === key)?.name ?? key
+  return (
+    `${name} sends video this browser cannot play, probably H.265. ` +
+    'Turn off Enhanced encoding for this camera in UniFi Protect.'
+  )
 }
 
 video.addEventListener('playing', () => {
   say('')
 })
 
+// An MP4 stream whose video the browser cannot decode plays its sound alone.
+video.addEventListener('loadedmetadata', () => {
+  if (playing === undefined || video.srcObject !== null) {
+    return
+  }
+  if (video.videoWidth === 0) {
+    cannotPlay(playing.key)
+  } else {
+    // It decodes the video, so a later error is the network's, not the codec's.
+    playing.noWebrtcVideo = false
+  }
+})
+
+/**
+ * The MP4 stream's type as the server sends it, with go2rtc's codecs
+ * (`video/mp4; codecs="hvc1…"`); undefined for an error answer.
+ */
+async function servedType(key: string, quality: string): Promise<string | undefined> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    controller.abort()
+  }, SERVED_CHECK_MS)
+  try {
+    const res = await fetch(streamUrl(key, quality, 'stream.mp4'), {
+      cache: 'no-store',
+      signal: controller.signal
+    })
+    const type = res.headers.get('Content-Type') ?? ''
+    return res.ok && type.startsWith('video/') ? type : undefined
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+    // Ends the stream once its headers are read.
+    controller.abort()
+  }
+}
+
+/**
+ * After a WebRTC answer without video and a refused MP4, the camera is marked
+ * when the server does send the stream and the browser says it cannot play
+ * its codecs; a refusal by a server error or a passing network fault stays
+ * on the retry path. Applies while the failed attempt is still the last one.
+ */
+function blameCodecIfServed(attempt: Attempt): void {
+  void servedType(attempt.key, attempt.quality).then((type) => {
+    const current =
+      failed?.attempt === attempt &&
+      playing === undefined &&
+      shown === attempt.key &&
+      qualitySelect.value === attempt.quality
+    if (current && type !== undefined && video.canPlayType(type) === '') {
+      cannotPlay(attempt.key)
+    }
+  })
+}
+
 video.addEventListener('error', () => {
-  if (playing !== undefined) {
-    // Stopped, so a later poll starts over, but not at every poll while the
-    // camera stays unreachable.
-    const { key, quality } = playing
-    stopVideo()
-    failed = { key, quality, retryAtMs: Date.now() + RETRY_AFTER_ERROR_MS }
-    say('The video could not be played')
+  const attempt = playing
+  if (attempt === undefined) {
+    return
+  }
+  // Stopped, so a later poll starts over, but not at every poll while the
+  // camera stays unreachable.
+  attempt.refused = video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+  stopVideo()
+  failed = {
+    key: attempt.key,
+    quality: attempt.quality,
+    retryAtMs: Date.now() + RETRY_AFTER_ERROR_MS,
+    attempt
+  }
+  say('The video could not be played')
+  if (attempt.noWebrtcVideo === true && attempt.refused) {
+    blameCodecIfServed(attempt)
   }
 })
 
@@ -198,7 +342,13 @@ function render(): void {
       button.textContent = camera.name
       button.setAttribute('aria-pressed', String(camera.key === shown))
       button.classList.toggle('motion', camera.motion)
+      if (noVideo.has(camera.key)) {
+        button.classList.add('no-video')
+        button.title = 'This browser cannot play the video of this camera'
+      }
       button.addEventListener('click', () => {
+        noVideo.delete(camera.key)
+        followedFrom = undefined
         shown = camera.key
         shownMotionSeenMs = Date.now()
         save()
@@ -231,8 +381,9 @@ async function poll(): Promise<void> {
       shownMotionSeenMs = now
     }
     if (follow.checked) {
-      const next = followed(cameras, shown, shownMotionSeenMs, now)
+      const next = followed(cameras, shown, shownMotionSeenMs, now, noVideo)
       if (next !== shown) {
+        followedFrom = shown
         shown = next
         shownMotionSeenMs = now
       }
@@ -244,6 +395,12 @@ async function poll(): Promise<void> {
     if (!live) {
       stopVideo()
       say(answer.reason)
+    } else if (shown !== undefined && noVideo.has(shown)) {
+      // Not tried again; after a restart, the message comes back.
+      if (playing !== undefined) {
+        stopVideo()
+      }
+      say(noVideoText(shown))
     } else if (!waitingAfterError(shown, now)) {
       show(shown)
     }
@@ -255,6 +412,9 @@ async function poll(): Promise<void> {
 follow.addEventListener('change', save)
 qualitySelect.addEventListener('change', () => {
   save()
+  // Each quality is its own stream: every camera may be worth a try again.
+  noVideo.clear()
+  render()
   show(shown)
 })
 
